@@ -1,0 +1,54 @@
+{
+  "layers": [
+    {
+      "layer": "layer_normalization",
+      "channels": 1,
+      "input_std": 0.0010223150020465255,
+      "output_std": 2.7138803204707074e-08
+    },
+    {
+      "layer": "layer_normalization_1",
+      "channels": 1,
+      "input_std": 0.25125762820243835,
+      "output_std": 8.728182365302928e-06
+    },
+    {
+      "layer": "layer_normalization_2",
+      "channels": 1,
+      "input_std": 0.002981710946187377,
+      "output_std": 1.0116850290842194e-07
+    },
+    {
+      "layer": "layer_normalization_3",
+      "channels": 1,
+      "input_std": 0.6985795497894287,
+      "output_std": 1.540212360851001e-05
+    },
+    {
+      "layer": "layer_normalization_4",
+      "channels": 1,
+      "input_std": 0.0002774943131953478,
+      "output_std": 7.750931452221721e-09
+    },
+    {
+      "layer": "layer_normalization_5",
+      "channels": 1,
+      "input_std": 0.5084361433982849,
+      "output_std": 1.9166425772709772e-05
+    },
+    {
+      "layer": "layer_normalization_6",
+      "channels": 1,
+      "input_std": 0.001143352477811277,
+      "output_std": 2.2659597220808791e-07
+    },
+    {
+      "layer": "layer_normalization_7",
+      "channels": 1,
+      "input_std": 0.36389654874801636,
+      "output_std": 1.0555439985182602e-05
+    }
+  ],
+  "pred_prob_mean": 0.48722514510154724,
+  "pred_prob_std": 0.3948575258255005
+}

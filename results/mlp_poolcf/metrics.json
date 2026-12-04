@@ -1,0 +1,27 @@
+{
+  "run_name": "mlp_poolcf",
+  "task": "classification",
+  "model": "transformer",
+  "test_accuracy": 0.8734848499298096,
+  "test_loss": 0.3132460117340088,
+  "best_val_accuracy": 0.8710125088691711,
+  "best_val_loss": 0.31741979718208313,
+  "best_epoch": 148,
+  "epochs_run": 150,
+  "params": 64386,
+  "train_time_min": 0.68,
+  "confusion_matrix": [
+    [
+      603,
+      78
+    ],
+    [
+      89,
+      550
+    ]
+  ],
+  "tensorflow": "2.21.0",
+  "keras": "3.13.2",
+  "gpu": "Tesla T4",
+  "pred_prob_std": 0.3933817744255066
+}

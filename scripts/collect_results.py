@@ -58,9 +58,10 @@ def load_runs():
         m["_config"] = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
         # Runs diagnosed afterwards with scripts/layernorm_diagnostic.py
         diag_path = path.with_name("layernorm_diagnostic.json")
-        if diag_path.exists() and "ln_output_std_max" not in m:
+        if diag_path.exists() and "pred_prob_std" not in m:
             d = json.loads(diag_path.read_text(encoding="utf-8"))
-            m["ln_output_std_max"] = max(r["output_std"] for r in d["layers"])
+            if d["layers"]:  # empty for a model with 0 encoder blocks
+                m["ln_output_std_max"] = max(r["output_std"] for r in d["layers"])
             m["pred_prob_std"] = d["pred_prob_std"]
         runs.append(m)
     # baseline first, then alphabetical
