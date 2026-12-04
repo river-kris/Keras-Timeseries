@@ -1,0 +1,28 @@
+{
+  "run_name": "transformer_proj64",
+  "task": "classification",
+  "model": "transformer",
+  "test_accuracy": 0.5159090757369995,
+  "test_loss": 0.6929263472557068,
+  "best_val_accuracy": 0.4812760055065155,
+  "best_val_loss": 0.6934734582901001,
+  "best_epoch": 2,
+  "epochs_run": 12,
+  "params": 1073170,
+  "train_time_min": 4.74,
+  "confusion_matrix": [
+    [
+      681,
+      0
+    ],
+    [
+      639,
+      0
+    ]
+  ],
+  "tensorflow": "2.21.0",
+  "keras": "3.13.2",
+  "gpu": "Tesla T4",
+  "ln_output_std_max": 0.25158026814460754,
+  "pred_prob_std": 7.2569018811918795e-06
+}

@@ -9,7 +9,7 @@ This project reproduces, organizes, and extends two official Keras time-series e
 | 1 | Classification | FordA (engine sensor) | Transformer encoder | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/river-kris/Keras-Timeseries/blob/main/notebooks/01_transformer_classification.ipynb) |
 | 2 | Forecasting | Jena Climate (weather) | LSTM | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/river-kris/Keras-Timeseries/blob/main/notebooks/02_lstm_weather_forecasting.ipynb) |
 
-> **TL;DR of findings:** The LSTM forecasting baseline reproduced: it predicts temperature 12 h ahead with about 2.46 °C validation MAE. Of three controlled changes, **stacking a second LSTM layer gave the best result (−5.7 % val MSE, 2.39 °C MAE)**, while doubling the hidden size made results worse (+15.6 %). The official Transformer classifier did **not** reproduce (51.6 % test accuracy vs. ~85 % reported). We traced this to `LayerNormalization` being applied to a single-channel signal, and confirmed it by measurement: in the trained model every LayerNorm outputs the same constant for every input, so the prediction is identical for all 1,320 test series. A naive "same hour yesterday" forecast reaches 2.59 °C, so the LSTM's real margin over a trivial rule is small (−4.9 % MAE). **[PENDING: proj64 fix result, seed repeats]**
+> **TL;DR of findings:** The LSTM forecasting baseline reproduced: it predicts temperature 12 h ahead with about 2.46 °C validation MAE. Of three controlled changes, **stacking a second LSTM layer gave the best result (−5.7 % val MSE, 2.39 °C MAE)**, while doubling the hidden size made results worse (+15.6 %). The official Transformer classifier did **not** reproduce (51.6 % test accuracy vs. ~85 % reported). We measured why: with one input channel, every `LayerNormalization` outputs the same constant for every input, so the trained model gives all 1,320 test series the same prediction. Fixing that alone (projecting the input to 64 channels) did not help. The ~85 % in the example's text was measured before a January 2024 change to its pooling layer, and the older pooling likely let the classifier read the raw series directly. **[PENDING: `transformer_poolcf`, `mlp_poolcf`]** A naive "same hour yesterday" forecast reaches 2.59 °C, so the LSTM's real margin over a trivial rule is small (−4.9 % MAE). Repeating the baseline with 3 seeds gives a spread of only ±0.0011 val MSE, so the stacked model's −5.7 % is well outside seed noise.
 
 ---
 
@@ -117,6 +117,8 @@ Runs used in this README, and the one `CONFIG` change each needs:
 |---|---|---|
 | 01 | `transformer_baseline` | none |
 | 01 | `transformer_proj64` | `input_proj_dim: 64` |
+| 01 | `transformer_poolcf` | `pool_data_format: "channels_first"` |
+| 01 | `mlp_poolcf` | `pool_data_format: "channels_first"`, `num_transformer_blocks: 0` |
 | 02 | `lstm_baseline` | none |
 | 02 | `lstm_units64` / `lstm_stacked2` / `lstm_past360` | `lstm_units: 64` / `num_lstm_layers: 2` / `past: 360` |
 | 02 | `lstm_baseline_seed1`, `_seed2` | `seed: 1`, `seed: 2` |
@@ -156,13 +158,13 @@ Both baselines were run unchanged (official hyperparameters, `seed = 42`) on Goo
 - Training loss stayed at ≈ 0.693 (= ln 2, the loss of a random 2-class guess) and training accuracy stayed at 52%, the share of the majority class.
 - Validation loss rose slightly from epoch 1, so early stopping (patience 10) ended training after 11 epochs and restored the epoch-1 weights.
 - On the test set the model predicts **class 0 for every sample** (confusion matrix `[[681, 0], [639, 0]]`), giving 51.6% accuracy, which is chance level.
-- Our code is identical to the [official source](https://github.com/keras-team/keras-io/blob/master/examples/timeseries/timeseries_classification_transformer.py), so this is not a copying error.
+- Our code is identical to the current [official source](https://github.com/keras-team/keras-io/blob/master/examples/timeseries/timeseries_classification_transformer.py), so this is not a copying error. However, the ~85 % in the example's text was measured with an older version of that code (see point 3 below).
 
 **Cause (our analysis; confirmed by measurement in the next subsection):** FordA has a single input channel, so every tensor inside the encoder has feature size 1. `LayerNormalization` normalizes over the feature axis, and normalizing a single value always gives 0, so each LayerNorm outputs only its learned bias β, a constant. As a result, the attention branch and the feed-forward branch each add just a constant to the residual stream, and each encoder block computes `inputs + constant`. After `GlobalAveragePooling1D`, the classifier head sees only the mean of the series plus a constant. FordA series are z-normalized (mean ≈ 0), so that input carries no class information, and the model can only learn the class prior. That is exactly what we observe.
 
 ### Transformer: testing the explanation
 
-We tested the explanation in two ways.
+We tested the explanation in three steps.
 
 **1. Direct measurement: confirmed.** [`scripts/layernorm_diagnostic.py`](scripts/layernorm_diagnostic.py) loads the trained baseline weights from `results/transformer_baseline/`, passes 256 test series through the model, and measures how much each `LayerNormalization` layer's input and output vary across series and time steps (the notebook's section 6b does the same for new runs).
 
@@ -175,12 +177,41 @@ We tested the explanation in two ways.
 
 Full numbers are in [`results/transformer_baseline/layernorm_diagnostic.json`](results/transformer_baseline/layernorm_diagnostic.json). Every LayerNorm receives an input that varies (std up to 0.71) and outputs the same constant, its bias β, for every series and every time step. The output spread of 2e-10 is float32 rounding. As a result, the model's predicted probability of class 1 is 0.4975 for **all 1,320 test series** (std 5.8e-8), so it cannot separate the classes. This confirms the explanation above: each encoder block computes `inputs + constant`.
 
-**2. Minimal fix.** **[PENDING RUN: `transformer_proj64`]** `transformer_proj64` adds one pointwise `Conv1D` that projects the 1-channel input to 64 channels before the encoder. Everything else (blocks, heads, head size, dropout, optimizer, seed, early stopping) stays as in the official code. If LayerNorm over one channel is the only problem, this model should learn.
+**2. Removing the LayerNorm problem is not enough.** `transformer_proj64` adds one pointwise `Conv1D` that projects the 1-channel input to 64 channels before the encoder. Everything else (blocks, heads, head size, dropout, optimizer, seed, early stopping) stays as in the official code. If LayerNorm over one channel were the only problem, this model should learn.
 
 | Run | Input channels to encoder | LayerNorm output std (max) | Pred. prob. std | Test acc | Best epoch / run | Params | Train time |
 |---|---|---|---|---|---|---|---|
 | transformer_baseline | 1 | 2.3e-10 | 5.8e-8 | 0.516 | 1 / 11 | 29,258 | 3.5 min |
-| transformer_proj64 | 64 | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
+| transformer_proj64 | 64 | 0.25 | 7.3e-6 | 0.516 | 2 / 12 | 1,073,170 | 4.7 min |
+
+| | |
+|---|---|
+| ![proj64 loss](figures/transformer_proj64_loss.png) | ![proj64 accuracy](figures/transformer_proj64_accuracy.png) |
+
+The projection did what it was meant to do: the LayerNorm outputs now vary (std up to 0.25 instead of 2e-10), so signal passes through the encoder. The model still did not learn. Training accuracy stayed at 49–51 %, validation accuracy stayed at exactly 0.4813 in every epoch, early stopping ended the run after 12 epochs, and on the test set it again predicts class 0 for every series. Its predictions now differ slightly between series (std 7e-6 instead of 6e-8), but far too little to change any decision. The LayerNorm problem is real, but something else also blocks learning.
+
+**3. The ~85 % came from a different pooling layer.** The keras-io history explains the gap. Until January 2024, the official example used `GlobalAveragePooling1D(data_format="channels_first")`. [keras-io PR #1733](https://github.com/keras-team/keras-io/pull/1733) changed it to `"channels_last"`, because FordA's shape `(batch, 500, 1)` is `(batch, steps, features)`. The PR changed only that one line. The ~85 % in the example's text dates from 2021, before the change. The parameter count supports this: the text says the model has under 100k parameters. The pre-2024 version has 93,130, because its first Dense layer receives 500 inputs. The current version has only 29,258.
+
+The two settings send very different inputs to the classifier head:
+
+| `data_format` | Averages over | Head input for FordA | What the head can see |
+|---|---|---|---|
+| `"channels_last"` (current) | the 500 time steps | `(batch, channels)`, i.e. 1 number per series | only the series mean, which is ≈ 0 for every series |
+| `"channels_first"` (before 2024) | the channel axis (size 1) | `(batch, 500)` | every time step |
+
+Combined with the LayerNorm result from step 1, this suggests the old example worked for a surprising reason. Each encoder block computes `inputs + constant`, and `channels_first` pooling passes all 500 steps through unchanged. So the classifier head was effectively an MLP on the raw series, and the Transformer blocks may have contributed nothing to the 85 %. The current `channels_last` pooling also explains why `proj64` failed: averaging over time throws away the order and shape of the series, and an encoder with no positional encoding has little left to classify from.
+
+**[PENDING RUNS: `transformer_poolcf`, `mlp_poolcf`]** Two runs test this:
+
+| Run | Change from baseline | Prediction if the explanation is right |
+|---|---|---|
+| `transformer_poolcf` | `pool_data_format: "channels_first"` (the pre-2024 official code) | about 85 %, as in the example's text |
+| `mlp_poolcf` | as above, plus `num_transformer_blocks: 0` (no encoder at all) | about the same as `transformer_poolcf` |
+
+| Run | Test acc | Best epoch / run | Params | Train time |
+|---|---|---|---|---|
+| transformer_poolcf | _pending_ | _pending_ | _pending_ | _pending_ |
+| mlp_poolcf | _pending_ | _pending_ | _pending_ | _pending_ |
 
 _Interpretation: pending._
 
@@ -245,24 +276,32 @@ Two trivial forecasts, scored on exactly the same 118,352 validation windows and
 
 ### Seed repeats
 
-**[PENDING RUNS: `lstm_baseline_seed1`, `lstm_baseline_seed2`, `lstm_stacked2_seed1`, `lstm_stacked2_seed2`]**
+To estimate run-to-run noise, the baseline was trained with two more seeds. Only `seed` changed.
 
-| Config | Seeds | Val MSE (mean ± std) | Val MAE °C (mean ± std) |
-|---|---|---|---|
-| lstm_baseline | 42, 1, 2 | _pending_ | _pending_ |
-| lstm_stacked2 | 42, 1, 2 | _pending_ | _pending_ |
+| Run | Seed | Val MSE | Val MAE (°C) | Best epoch / run |
+|---|---|---|---|---|
+| lstm_baseline | 42 | 0.1317 | 2.463 | 10 / 10 |
+| lstm_baseline_seed1 | 1 | 0.1337 | 2.471 | 2 / 7 (early-stopped) |
+| lstm_baseline_seed2 | 2 | 0.1322 | 2.462 | 10 / 10 |
+| **mean ± std** | | **0.1325 ± 0.0011** | **2.465 ± 0.005** | |
+
+**[PENDING RUNS: `lstm_stacked2_seed1`, `lstm_stacked2_seed2`]**
+
+- **Seed noise is small compared with the main effects.** The seed std of 0.0011 is under 1 % of the val MSE. The stacked model (0.1242) is 0.0083 below the baseline mean, about 7.5 seed standard deviations, so its improvement is very unlikely to be seed noise. The 64-unit model (0.1523) is even further away in the other direction. The short-window model (0.1292) is about 3 std below the mean, which suggests a real but small gain.
+- **Early stopping makes some runs fragile.** With seed 1, validation loss reached its minimum at epoch 2, then rose for 5 epochs, and early stopping (patience 5) ended the run at epoch 7. The final result was still close to the other seeds (0.1337), but this is the same pattern that cut short `lstm_units64` (Key findings, point 2).
+- **Caveat:** the seed-42 runs of the other configurations are single runs, so their own noise is assumed to match the baseline's.
 
 ### Key findings
 1. **Depth helped; width did not.** Both changes added parameters, but in opposite directions. Going from 32 to 64 hidden units (3.6× the parameters) made validation MSE 15.6 % worse. Stacking a second 32-unit layer (2.6× the parameters) made it 5.7 % better. How capacity is added mattered more than how much.
 2. **The wider model fits the training data faster but generalizes worse.** At every epoch, `lstm_units64` had lower training loss than the baseline but higher validation loss. Its best validation loss came at epoch 1; validation loss then rose for several epochs, so early stopping (patience 5) ended the run after epoch 6 while validation loss was falling again. Part of its poor result therefore comes from early stopping cutting it off, not only from the model itself.
 3. **The stacked model trained the most smoothly.** Its validation loss fell in almost every epoch, without the rise in epochs 3–5 that the baseline and the 64-unit model showed. Its final training MSE was almost the same as the baseline's (0.0996 vs. 0.0999), so the improvement shows up on unseen years rather than as a better fit to the training data.
 4. **Five days of history is more than a 12-hour forecast needs.** Halving the input window to 2.5 days did not hurt and was slightly better (−1.9 %). However, our second hypothesis was wrong: training was **not** faster (9.3 vs. 9.1 min), even though each input sequence is half as long. The number of training windows barely changes, and the time is probably dominated by the data pipeline rather than the LSTM itself.
-5. **Every completed run was still improving at epoch 10.** The baseline, the stacked model, and the short-window model all reached their best validation loss at the final epoch. The 10-epoch budget is limiting, so all LSTM results here are under-trained.
-6. **A baseline that does not reproduce is still a result.** The official Transformer code stayed at chance level in our environment. Section 6 shows why: with one input channel, every LayerNorm outputs a constant, so the trained model gives every test series the same prediction. **[PENDING: proj64 fix result]**
+5. **Most runs were still improving at epoch 10.** The baseline (seeds 42 and 2), the stacked model, and the short-window model all reached their best validation loss at the final epoch. The 10-epoch budget is limiting, so these LSTM results are under-trained. The exception is the baseline with seed 1, which early stopping ended at epoch 7.
+6. **A baseline that does not reproduce is still a result.** The official Transformer code stayed at chance level in our environment. Section 6 shows why: with one input channel, every LayerNorm outputs a constant, so the trained model gives every test series the same prediction. Fixing the LayerNorm problem alone did not help. The example's reported accuracy comes from an older version with a different pooling layer. **[PENDING: `transformer_poolcf`, `mlp_poolcf`]**
 7. **The LSTM's margin over a trivial forecast is small.** "Same hour yesterday" scores 2.59 °C MAE without any training. The LSTM baseline improves on that by 0.13 °C and the best model by 0.20 °C. Most of the forecasting skill comes from the daily cycle, which the naive rule already captures.
 
 ### Limitations
-- **Single seed.** Each configuration was trained once. The −1.9 % difference for the short window is small enough that run-to-run variation could explain it. The −5.7 % and +15.6 % differences are more convincing, but repeat runs with several seeds would be needed to be sure.
+- **Few seeds.** Only the baseline was repeated (3 seeds). The other configurations were trained once, and we assume their seed noise is similar to the baseline's (±0.0011 val MSE).
 - **Short, fixed training budget.** With 10 epochs, the comparison favors models that learn quickly. A longer run might change the ranking, especially for the 64-unit model that was early-stopped.
 - **Validation only.** The LSTM example has no separate test set, and the same validation split was used both for checkpoint selection and for reporting, so the reported numbers are slightly optimistic.
 - **Only simple naive baselines.** We compared against two persistence rules, not against stronger classical forecasts (e.g. a seasonal ARIMA or a linear model on the same window), which could narrow the LSTM's margin further.

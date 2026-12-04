@@ -56,6 +56,12 @@ def load_runs():
         m = json.loads(path.read_text(encoding="utf-8"))
         cfg_path = path.with_name("config.json")
         m["_config"] = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+        # Runs diagnosed afterwards with scripts/layernorm_diagnostic.py
+        diag_path = path.with_name("layernorm_diagnostic.json")
+        if diag_path.exists() and "ln_output_std_max" not in m:
+            d = json.loads(diag_path.read_text(encoding="utf-8"))
+            m["ln_output_std_max"] = max(r["output_std"] for r in d["layers"])
+            m["pred_prob_std"] = d["pred_prob_std"]
         runs.append(m)
     # baseline first, then alphabetical
     runs.sort(key=lambda m: (m.get("model", ""), "baseline" not in m["run_name"], m["run_name"]))
@@ -108,7 +114,7 @@ def seed_table(runs):
     for name, rs in sorted(groups.items(), key=lambda kv: statistics.mean(r["best_val_mse"] for r in kv[1])):
         seeds = ", ".join(str(r["_config"].get("seed", "?")) for r in rs)
         lines.append(f"| {name} | {seeds} | {mean_sd([r['best_val_mse'] for r in rs], 4)} "
-                     f"| {mean_sd([r['best_val_mae_degC'] for r in rs], 2)} |")
+                     f"| {mean_sd([r['best_val_mae_degC'] for r in rs], 3)} |")
     return "\n".join(lines) + "\n"
 
 

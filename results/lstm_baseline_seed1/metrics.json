@@ -1,0 +1,20 @@
+{
+  "run_name": "lstm_baseline_seed1",
+  "task": "forecasting",
+  "model": "lstm",
+  "best_val_mse": 0.13367873430252075,
+  "best_val_mae": 0.2861330807209015,
+  "best_val_mae_degC": 2.4707636279492404,
+  "best_epoch": 2,
+  "epochs_run": 7,
+  "final_train_mse": 0.10502646118402481,
+  "params": 5153,
+  "train_time_min": 6.69,
+  "naive_last_val_mse": 0.43024065483862745,
+  "naive_last_val_mae_degC": 4.394060176422875,
+  "naive_24h_val_mse": 0.1534083647040967,
+  "naive_24h_val_mae_degC": 2.5909293463566323,
+  "tensorflow": "2.21.0",
+  "keras": "3.13.2",
+  "gpu": "Tesla T4"
+}
