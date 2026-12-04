@@ -227,7 +227,7 @@ We made three single-change experiments on the LSTM: doubling the hidden size (3
 ## 10. Team contributions
 | Member | Contributions |
 |---|---|
-| river-kris (Student ID: 29747219) | hardware setup and training, project guidance |
+| river-kris (Student ID: 29747219) | hardware setup, model training, project guidance |
 | Claude Opus 5.5 | code implementation and assistance |
 
 ## 11. References
