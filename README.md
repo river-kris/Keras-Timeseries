@@ -9,7 +9,7 @@ This project reproduces, organizes, and extends two official Keras time-series e
 | 1 | Classification | FordA (engine sensor) | Transformer encoder | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/river-kris/Keras-Timeseries/blob/main/notebooks/01_transformer_classification.ipynb) |
 | 2 | Forecasting | Jena Climate (weather) | LSTM | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/river-kris/Keras-Timeseries/blob/main/notebooks/02_lstm_weather_forecasting.ipynb) |
 
-> **TL;DR of findings:** The LSTM forecasting baseline reproduced: it predicts temperature 12 h ahead with about 2.46 °C validation MAE. Of three controlled changes, **stacking a second LSTM layer gave the best result (−5.7 % val MSE, 2.39 °C MAE)**, while doubling the hidden size made results worse (+15.6 %). The official Transformer classifier did **not** reproduce (51.6 % test accuracy vs. ~85 % reported). We trace this to `LayerNormalization` being applied to a single-channel signal, which most likely makes every encoder block compute just `inputs + constant`.
+> **TL;DR of findings:** The LSTM forecasting baseline reproduced: it predicts temperature 12 h ahead with about 2.46 °C validation MAE. Of three controlled changes, **stacking a second LSTM layer gave the best result (−5.7 % val MSE, 2.39 °C MAE)**, while doubling the hidden size made results worse (+15.6 %). The official Transformer classifier did **not** reproduce (51.6 % test accuracy vs. ~85 % reported). We traced this to `LayerNormalization` being applied to a single-channel signal, and confirmed it by measurement: in the trained model every LayerNorm outputs the same constant for every input, so the prediction is identical for all 1,320 test series. A naive "same hour yesterday" forecast reaches 2.59 °C, so the LSTM's real margin over a trivial rule is small (−4.9 % MAE). **[PENDING: proj64 fix result, seed repeats]**
 
 ---
 
@@ -47,7 +47,7 @@ This project reproduces, organizes, and extends two official Keras time-series e
 ### Jena Climate 2009–2016 (forecasting)
 - **Source:** weather station of the Max Planck Institute for Biogeochemistry in Jena, Germany. It has **14 features** (pressure, temperature, humidity, wind, …) recorded **every 10 minutes** from 2009 to 2016, about 420,000 rows in total.
 - **Features used (7):** pressure, temperature, saturation vapor pressure, vapor pressure deficit, specific humidity, air density, and wind speed. These are the features the official example selects after looking at the correlation heatmap below.
-- **Target:** temperature (°C) **72 records = 12 hours** after the end of the input window.
+- **Target:** temperature (°C) **72 records = 12 hours** after the end of the input window. Because the window is sampled every 6th record, its last sampled point is 6 records before the window's end, so the target is 78 records (13 h) after the most recent input value.
 - **Input window:** the past 720 records (5 days), sampled every 6th record (hourly), giving 120 time steps.
 - **Split:** chronological, with the first 71.5 % for training and the remaining 28.5 % for validation. There is no separate test set.
 - **Normalization:** each feature is standardized with the mean and standard deviation of the **training** portion only, so no information leaks from the validation data. MAE is converted back to °C by multiplying by the training standard deviation of temperature.
@@ -92,10 +92,12 @@ The tasks also differ. **Classification** maps a whole sequence to one label (fa
 │       ├── metrics.json                      # final metrics, epochs, params, train time
 │       ├── history.csv                       # per-epoch loss/metrics
 │       ├── model.weights.h5                  # trained weights
+│       ├── layernorm_diagnostic.json         # Transformer runs only: LayerNorm input/output spread
 │       └── *.png                             # loss/accuracy curves, predictions
 ├── figures/                                  # figures used in this README
 ├── scripts/
-│   └── collect_results.py                    # builds the benchmark tables from results/
+│   ├── collect_results.py                    # builds the benchmark tables from results/
+│   └── layernorm_diagnostic.py               # LayerNorm check on a saved Transformer run
 ├── requirements.txt
 └── README.md
 ```
@@ -109,9 +111,21 @@ The tasks also differ. **Classification** maps a whole sequence to one label (fa
 4. `Runtime > Run all`. The final cell downloads `<RUN_NAME>.zip`.
 5. Unzip it into `results/` so you get `results/<RUN_NAME>/...`, then commit.
 
+Runs used in this README, and the one `CONFIG` change each needs:
+
+| Notebook | RUN_NAME | Change from defaults |
+|---|---|---|
+| 01 | `transformer_baseline` | none |
+| 01 | `transformer_proj64` | `input_proj_dim: 64` |
+| 02 | `lstm_baseline` | none |
+| 02 | `lstm_units64` / `lstm_stacked2` / `lstm_past360` | `lstm_units: 64` / `num_lstm_layers: 2` / `past: 360` |
+| 02 | `lstm_baseline_seed1`, `_seed2` | `seed: 1`, `seed: 2` |
+| 02 | `lstm_stacked2_seed1`, `_seed2` | `num_lstm_layers: 2` and `seed: 1`, `seed: 2` |
+
 ### Build the benchmark tables
 ```bash
 python scripts/collect_results.py --csv
+python scripts/layernorm_diagnostic.py transformer_baseline   # needs tensorflow (see Local)
 ```
 
 ### Local (optional)
@@ -144,7 +158,31 @@ Both baselines were run unchanged (official hyperparameters, `seed = 42`) on Goo
 - On the test set the model predicts **class 0 for every sample** (confusion matrix `[[681, 0], [639, 0]]`), giving 51.6% accuracy, which is chance level.
 - Our code is identical to the [official source](https://github.com/keras-team/keras-io/blob/master/examples/timeseries/timeseries_classification_transformer.py), so this is not a copying error.
 
-**Likely cause (our analysis; not verified with a separate diagnostic run):** FordA has a single input channel, so every tensor inside the encoder has feature size 1. `LayerNormalization` normalizes over the feature axis, and normalizing a single value always gives 0, so each LayerNorm outputs only its learned bias β, a constant. As a result, the attention branch and the feed-forward branch each add just a constant to the residual stream, and each encoder block computes `inputs + constant`. After `GlobalAveragePooling1D`, the classifier head sees only the mean of the series plus a constant. FordA series are z-normalized (mean ≈ 0), so that input carries no class information, and the model can only learn the class prior. That is exactly what we observe.
+**Cause (our analysis; confirmed by measurement in the next subsection):** FordA has a single input channel, so every tensor inside the encoder has feature size 1. `LayerNormalization` normalizes over the feature axis, and normalizing a single value always gives 0, so each LayerNorm outputs only its learned bias β, a constant. As a result, the attention branch and the feed-forward branch each add just a constant to the residual stream, and each encoder block computes `inputs + constant`. After `GlobalAveragePooling1D`, the classifier head sees only the mean of the series plus a constant. FordA series are z-normalized (mean ≈ 0), so that input carries no class information, and the model can only learn the class prior. That is exactly what we observe.
+
+### Transformer: testing the explanation
+
+We tested the explanation in two ways.
+
+**1. Direct measurement: confirmed.** [`scripts/layernorm_diagnostic.py`](scripts/layernorm_diagnostic.py) loads the trained baseline weights from `results/transformer_baseline/`, passes 256 test series through the model, and measures how much each `LayerNormalization` layer's input and output vary across series and time steps (the notebook's section 6b does the same for new runs).
+
+| LayerNorm layer | Channels | Input std | Output std | Output value |
+|---|---|---|---|---|
+| block 1, after attention | 1 | 0.0010 | 2.3e-10 | −0.00263 (= β) |
+| block 1, after feed-forward | 1 | 0.2471 | 2.3e-10 | −0.00263 (= β) |
+| block 2, after feed-forward | 1 | 0.7091 | 2.3e-10 | −0.00263 (= β) |
+| … all 8 layers | 1 | 0.0003–0.71 | 2.3e-10 | −0.00263 (= β) |
+
+Full numbers are in [`results/transformer_baseline/layernorm_diagnostic.json`](results/transformer_baseline/layernorm_diagnostic.json). Every LayerNorm receives an input that varies (std up to 0.71) and outputs the same constant, its bias β, for every series and every time step. The output spread of 2e-10 is float32 rounding. As a result, the model's predicted probability of class 1 is 0.4975 for **all 1,320 test series** (std 5.8e-8), so it cannot separate the classes. This confirms the explanation above: each encoder block computes `inputs + constant`.
+
+**2. Minimal fix.** **[PENDING RUN: `transformer_proj64`]** `transformer_proj64` adds one pointwise `Conv1D` that projects the 1-channel input to 64 channels before the encoder. Everything else (blocks, heads, head size, dropout, optimizer, seed, early stopping) stays as in the official code. If LayerNorm over one channel is the only problem, this model should learn.
+
+| Run | Input channels to encoder | LayerNorm output std (max) | Pred. prob. std | Test acc | Best epoch / run | Params | Train time |
+|---|---|---|---|---|---|---|---|
+| transformer_baseline | 1 | 2.3e-10 | 5.8e-8 | 0.516 | 1 / 11 | 29,258 | 3.5 min |
+| transformer_proj64 | 64 | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
+
+_Interpretation: pending._
 
 ### LSTM: reproduced
 
@@ -192,20 +230,42 @@ All runs: Google Colab, Tesla T4, TensorFlow 2.21.0 / Keras 3.13.2, `seed = 42`.
 |---|---|---|---|
 | ![](figures/lstm_baseline_loss.png) | ![](figures/lstm_units64_loss.png) | ![](figures/lstm_stacked2_loss.png) | ![](figures/lstm_past360_loss.png) |
 
+### Naive baselines: how much does the LSTM learn?
+
+Two trivial forecasts, scored on exactly the same 118,352 validation windows and targets as the LSTM (notebook section 4b; no training involved, so these numbers are exact):
+
+| Method | Val MSE | Val MAE (°C) | MAE vs. daily persistence |
+|---|---|---|---|
+| Persistence: last input value (13 h before target) | 0.4302 | 4.39 | +70 % |
+| Daily persistence: value 24 h before target | 0.1534 | 2.59 | — |
+| LSTM baseline | 0.1317 | 2.46 | −4.9 % |
+| LSTM stacked (best) | 0.1242 | 2.39 | −7.8 % |
+
+"Temperature now" is a poor 12 h forecast (4.39 °C): 13 h later is usually the opposite part of the day/night cycle. "Same hour yesterday" already reaches 2.59 °C, because the daily cycle explains most of the variation. The LSTM baseline beats it by only 0.13 °C (−4.9 % MAE, −14 % MSE), and the best stacked model by 0.20 °C. Most of the LSTM's apparent accuracy therefore comes from learning the daily cycle, which a one-line rule already captures. The skill it adds on top is real but small, and our improvements (−5.7 % MSE for stacking) should be judged against that small margin, not against the 2.46 °C total.
+
+### Seed repeats
+
+**[PENDING RUNS: `lstm_baseline_seed1`, `lstm_baseline_seed2`, `lstm_stacked2_seed1`, `lstm_stacked2_seed2`]**
+
+| Config | Seeds | Val MSE (mean ± std) | Val MAE °C (mean ± std) |
+|---|---|---|---|
+| lstm_baseline | 42, 1, 2 | _pending_ | _pending_ |
+| lstm_stacked2 | 42, 1, 2 | _pending_ | _pending_ |
+
 ### Key findings
 1. **Depth helped; width did not.** Both changes added parameters, but in opposite directions. Going from 32 to 64 hidden units (3.6× the parameters) made validation MSE 15.6 % worse. Stacking a second 32-unit layer (2.6× the parameters) made it 5.7 % better. How capacity is added mattered more than how much.
 2. **The wider model fits the training data faster but generalizes worse.** At every epoch, `lstm_units64` had lower training loss than the baseline but higher validation loss. Its best validation loss came at epoch 1; validation loss then rose for several epochs, so early stopping (patience 5) ended the run after epoch 6 while validation loss was falling again. Part of its poor result therefore comes from early stopping cutting it off, not only from the model itself.
 3. **The stacked model trained the most smoothly.** Its validation loss fell in almost every epoch, without the rise in epochs 3–5 that the baseline and the 64-unit model showed. Its final training MSE was almost the same as the baseline's (0.0996 vs. 0.0999), so the improvement shows up on unseen years rather than as a better fit to the training data.
 4. **Five days of history is more than a 12-hour forecast needs.** Halving the input window to 2.5 days did not hurt and was slightly better (−1.9 %). However, our second hypothesis was wrong: training was **not** faster (9.3 vs. 9.1 min), even though each input sequence is half as long. The number of training windows barely changes, and the time is probably dominated by the data pipeline rather than the LSTM itself.
 5. **Every completed run was still improving at epoch 10.** The baseline, the stacked model, and the short-window model all reached their best validation loss at the final epoch. The 10-epoch budget is limiting, so all LSTM results here are under-trained.
-6. **A baseline that does not reproduce is still a result.** The official Transformer code stayed at chance level in our environment. Section 6 gives a likely structural cause: LayerNorm applied to a feature dimension of 1.
+6. **A baseline that does not reproduce is still a result.** The official Transformer code stayed at chance level in our environment. Section 6 shows why: with one input channel, every LayerNorm outputs a constant, so the trained model gives every test series the same prediction. **[PENDING: proj64 fix result]**
+7. **The LSTM's margin over a trivial forecast is small.** "Same hour yesterday" scores 2.59 °C MAE without any training. The LSTM baseline improves on that by 0.13 °C and the best model by 0.20 °C. Most of the forecasting skill comes from the daily cycle, which the naive rule already captures.
 
 ### Limitations
 - **Single seed.** Each configuration was trained once. The −1.9 % difference for the short window is small enough that run-to-run variation could explain it. The −5.7 % and +15.6 % differences are more convincing, but repeat runs with several seeds would be needed to be sure.
 - **Short, fixed training budget.** With 10 epochs, the comparison favors models that learn quickly. A longer run might change the ranking, especially for the 64-unit model that was early-stopped.
 - **Validation only.** The LSTM example has no separate test set, and the same validation split was used both for checkpoint selection and for reporting, so the reported numbers are slightly optimistic.
-- **No naive baseline.** We did not compare against a trivial forecast such as "temperature in 12 h = temperature now", so we cannot say how much of the LSTM's skill comes from learning versus simple persistence.
-- **Transformer cause not verified.** The LayerNorm explanation is based on analysis of the code and on behavior that matches it, not on a separate diagnostic experiment or a fixed model.
+- **Only simple naive baselines.** We compared against two persistence rules, not against stronger classical forecasts (e.g. a seasonal ARIMA or a linear model on the same window), which could narrow the LSTM's margin further.
 - **Hardware variability.** Training times are from a shared Colab T4 and may vary between sessions.
 
 ## 9. Questions (Task 4)

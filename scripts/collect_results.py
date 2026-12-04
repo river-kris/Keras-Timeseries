@@ -3,9 +3,14 @@
 Usage (from the repo root):
     python scripts/collect_results.py            # print tables
     python scripts/collect_results.py --csv      # also write results/summary.csv
+
+Runs named <config>_seed<N> are repeats of <config> with another seed; the seed
+table averages them together with <config> itself.
 """
 import csv
 import json
+import re
+import statistics
 import sys
 from pathlib import Path
 
@@ -17,6 +22,8 @@ COLUMNS = {
         ("test_accuracy", "Test acc"),
         ("test_loss", "Test loss"),
         ("best_val_accuracy", "Best val acc"),
+        ("ln_output_std_max", "LayerNorm output std"),
+        ("pred_prob_std", "Pred. prob. std"),
         ("best_epoch", "Best epoch"),
         ("epochs_run", "Epochs run"),
         ("params", "Params"),
@@ -37,7 +44,7 @@ COLUMNS = {
 
 def fmt(v):
     if isinstance(v, float):
-        return f"{v:.4f}"
+        return f"{v:.2e}" if v and abs(v) < 1e-3 else f"{v:.4f}"
     if isinstance(v, int):
         return f"{v:,}"
     return str(v)
@@ -66,12 +73,55 @@ def table(runs, model):
     return "\n".join(lines) + "\n"
 
 
+def naive_table(runs):
+    """Persistence baselines, taken from a run with the default 720-record window."""
+    src = [m for m in runs if m.get("model") == "lstm" and "naive_last_val_mse" in m
+           and m["_config"].get("past", 720) == 720]
+    if not src:
+        return "_No naive baselines yet (run an LSTM config with the updated notebook)._\n"
+    m = src[0]
+    lines = [
+        "| Method | Val MSE | Val MAE (°C) |",
+        "|---|---|---|",
+        f"| Persistence (last input value) | {fmt(m['naive_last_val_mse'])} | {m['naive_last_val_mae_degC']:.2f} |",
+    ]
+    if "naive_24h_val_mse" in m:
+        lines.append(f"| Daily persistence (24 h before target) | {fmt(m['naive_24h_val_mse'])} "
+                     f"| {m['naive_24h_val_mae_degC']:.2f} |")
+    return "\n".join(lines) + "\n"
+
+
+def seed_table(runs):
+    """Mean ± std over runs that differ only by a _seed<N> suffix."""
+    groups = {}
+    for m in runs:
+        if m.get("model") == "lstm":
+            groups.setdefault(re.sub(r"_seed\d+$", "", m["run_name"]), []).append(m)
+    groups = {k: v for k, v in groups.items() if len(v) > 1}
+    if not groups:
+        return "_No seed repeats yet._\n"
+
+    def mean_sd(vals, d):
+        return f"{statistics.mean(vals):.{d}f} ± {statistics.stdev(vals):.{d}f}"
+
+    lines = ["| Config | Seeds | Val MSE (mean ± std) | Val MAE °C (mean ± std) |", "|---|---|---|---|"]
+    for name, rs in sorted(groups.items(), key=lambda kv: statistics.mean(r["best_val_mse"] for r in kv[1])):
+        seeds = ", ".join(str(r["_config"].get("seed", "?")) for r in rs)
+        lines.append(f"| {name} | {seeds} | {mean_sd([r['best_val_mse'] for r in rs], 4)} "
+                     f"| {mean_sd([r['best_val_mae_degC'] for r in rs], 2)} |")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     runs = load_runs()
     print("### Transformer classification (FordA)\n")
     print(table(runs, "transformer"))
     print("### LSTM forecasting (Jena Climate)\n")
     print(table(runs, "lstm"))
+    print("### Naive forecasting baselines (Jena Climate, same validation windows)\n")
+    print(naive_table(runs))
+    print("### LSTM seed repeats\n")
+    print(seed_table(runs))
 
     if "--csv" in sys.argv and runs:
         keys = sorted({k for m in runs for k in m if not k.startswith("_") and k != "confusion_matrix"})
