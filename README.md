@@ -60,7 +60,7 @@ This project reproduces, organizes, and extends two official Keras time-series e
 | | |
 |---|---|
 | Input | `(500, 1)` univariate sequence |
-| Architecture | 4 × [Multi-head attention (4 heads, head size 256) → Dropout → LayerNorm → residual → Conv1D FFN → LayerNorm → residual] → GlobalAveragePooling → Dense(128) → Dropout(0.4) → Dense(2, softmax) |
+| Architecture | 4 × [Multi-head attention (4 heads, head size 256) → Dropout → LayerNorm → residual → Conv1D FFN → LayerNorm → residual] → GlobalAveragePooling1D over time (`channels_last`; before January 2024 the official code used `channels_first`, see Section 6) → Dense(128) → Dropout(0.4) → Dense(2, softmax) |
 | Loss / metric | Sparse categorical cross-entropy / accuracy |
 | Training | Adam lr = 1e-4, batch 64, up to 150 epochs, early stopping (patience 10) |
 
@@ -137,7 +137,7 @@ jupyter notebook notebooks/
 ```
 
 ### Reproducing trained models
-Every run is seeded (`seed = 42`) and its exact hyperparameters are stored in `results/<run>/config.json`. Copy them into the notebook's `CONFIG` to retrain, or load `model.weights.h5` into the model built by the notebook.
+Every run is seeded (`seed = 42`, or `N` for runs named `_seed<N>`) and its exact hyperparameters are stored in `results/<run>/config.json`. Copy them into the notebook's `CONFIG` to retrain, or load `model.weights.h5` into the model built by the notebook.
 
 ## 6. Baseline reproduction (Task 1)
 
@@ -145,7 +145,8 @@ Both baselines were run unchanged (official hyperparameters, `seed = 42`) on Goo
 
 | Model | Metric | Official example | Ours | Epochs (best / run) | Params | Train time |
 |---|---|---|---|---|---|---|
-| Transformer (FordA) | Test accuracy | ~0.85 (val ~0.84, 110–120 epochs) | **0.516** | 1 / 11 (early stop) | 29,258 | 3.5 min |
+| Transformer (FordA), current official code | Test accuracy | ~0.85 (val ~0.84, 110–120 epochs) | **0.516** | 1 / 11 (early stop) | 29,258 | 3.5 min |
+| Transformer (FordA), pre-2024 official code | Test accuracy | ~0.85 | **0.867** | 150 / 150 | 93,130 | 41.7 min |
 | LSTM (Jena) | Val MSE (normalized) | not stated | **0.1317** | 10 / 10 | 5,153 | 9.1 min |
 | LSTM (Jena) | Val MAE | — | 0.285 normalized ≈ **2.46 °C** | | | |
 
